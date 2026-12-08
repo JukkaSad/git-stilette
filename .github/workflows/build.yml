@@ -10,9 +10,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group: every commit gets its own run and installers. (A group would cancel
+# pending runs of earlier commits even with cancel-in-progress off.)
 
 jobs:
   test:

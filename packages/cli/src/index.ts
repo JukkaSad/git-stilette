@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   Hunk, ReviewState, git, diffHunks, fileDeps, fileDiffs, cachedSymbolGraph, currentEnds, findEditor, installedEditors, loadState, EDITOR_IDS,
-  openInEditor, Navigator, removeWorktree, repoId, repoRoot, startReview, stepTo, stiletteHome, worktreeDir, locationArg,
+  openInEditor, Navigator, removeWorktree, repoId, repoRoot, startReview, stepTo, stiletteHome, worktreeDir, locationArg, UnsafeEditorArgument,
 } from '@stilette/core';
 
 const HELP = `git-stilette: step through a branch commit by commit and review each change.
@@ -217,10 +217,17 @@ function statusMark(h: Hunk): string {
 }
 
 function reveal(worktree: string, locs: { file: string; line?: number }[], open: boolean) {
-  if (open && openInEditor(worktree, locs, editorPref)) return;
+  let unsafe: string | null = null;
+  try {
+    if (open && openInEditor(worktree, locs, editorPref)) return;
+  } catch (e) {
+    if (!(e instanceof UnsafeEditorArgument)) throw e;
+    unsafe = e.message;
+  }
+  if (unsafe) console.error(unsafe);
   if (quiet) return;
   const targets = locs.length ? locs.map((l) => locationArg(worktree, l)) : [worktree];
-  if (open) console.log(`(${missingEditor()})`);
+  if (open && !unsafe) console.log(`(${missingEditor()})`);
   for (const t of targets) console.log(`→ ${t}`);
 }
 

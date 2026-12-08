@@ -1,5 +1,6 @@
 # Builds the desktop app for macOS (universal: Apple silicon and Intel) and Windows on every
-# commit to main, and runs the tests on both. The installers are attached to the run as artifacts.
+# commit to main, and runs the tests on both. The installers are attached to the run as artifacts
+# and published as a GitHub release.
 name: Build
 
 on:
@@ -76,3 +77,31 @@ jobs:
           name: git-stilette-${{ matrix.name }}-${{ github.sha }}
           path: app/src-tauri/target/${{ matrix.target }}/release/bundle/${{ matrix.installer }}
           if-no-files-found: error
+
+  # Publishes a GitHub release for every commit to main once the tests pass and both installers
+  # are built. The tag is the app version plus the run number (v0.1.0-build.42), so each commit
+  # gets its own release even while the version in tauri.conf.json stays the same.
+  release:
+    name: Release
+    needs: [test, build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: git-stilette-*-${{ github.sha }}
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./app/src-tauri/tauri.conf.json').version")
+          tag="v${version}-build.${{ github.run_number }}"
+          gh release create "$tag" dist/* \
+            --target "${{ github.sha }}" \
+            --title "Git Stilette ${version} (build ${{ github.run_number }})" \
+            --generate-notes

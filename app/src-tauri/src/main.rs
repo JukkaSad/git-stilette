@@ -3,10 +3,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 /// The bundled CLI (`stilette.cjs` in the app's resources), set at startup.
 static RESOURCE_CLI: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -29,23 +30,55 @@ fn cli() -> PathBuf {
 /// Homebrew, nvm or the editors' launchers; the CLI needs node, git and those launchers.
 fn user_path() -> &'static Option<String> {
     static PATH: OnceLock<Option<String>> = OnceLock::new();
-    PATH.get_or_init(|| {
-        if cfg!(windows) {
-            return None;
+    PATH.get_or_init(|| if cfg!(windows) { None } else { login_shell_path() })
+}
+
+const MARK: &str = "__STILETTE__";
+
+/// How long the login shell may take to print its PATH. Startup files can block without a
+/// terminal (tmux auto-attach, passphrase prompts, network calls); past this the app's own PATH
+/// is used rather than freezing every request behind this probe.
+const SHELL_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn login_shell_path() -> Option<String> {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    // Interactive too, so nvm-style setups in .zshrc/.bashrc count; markers skip any banner.
+    let mut child = Command::new(shell)
+        .args(["-ilc", &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    // Read until both markers are in: something the startup files left running in the
+    // background may keep the pipe open after the shell itself is done.
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => text.extend_from_slice(&buf[..n]),
+            }
+            if marked(&String::from_utf8_lossy(&text)).is_some() {
+                break;
+            }
         }
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-        // Interactive too, so nvm-style setups in .zshrc/.bashrc count; markers skip any banner.
-        let out = Command::new(shell)
-            .args(["-ilc", "printf '__STILETTE__%s__STILETTE__' \"$PATH\""])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let start = text.find("__STILETTE__")? + "__STILETTE__".len();
-        let end = start + text[start..].find("__STILETTE__")?;
-        Some(text[start..end].to_string())
-    })
+        let _ = tx.send(String::from_utf8_lossy(&text).into_owned());
+    });
+    let text = rx.recv_timeout(SHELL_TIMEOUT).ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    marked(&text?).map(String::from)
+}
+
+/// The text between the first two markers.
+fn marked(text: &str) -> Option<&str> {
+    let start = text.find(MARK)? + MARK.len();
+    let end = start + text[start..].find(MARK)?;
+    Some(&text[start..end])
 }
 
 /// PATH for the CLI: the login shell's, then the app's own.
@@ -197,4 +230,42 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    fn fake_shell(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    // One test: the cases set $SHELL, which is process-wide.
+    #[test]
+    fn login_shell_path_skips_banners_and_gives_up_on_a_hung_shell() {
+        assert_eq!(marked("banner __STILETTE__/a:/b__STILETTE__ tail"), Some("/a:/b"));
+        assert_eq!(marked("__STILETTE__/a"), None);
+
+        let dir = std::env::temp_dir().join(format!("stilette-shell-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Prints its PATH, then lingers (like a startup file left waiting): answered at once.
+        std::env::set_var("SHELL", fake_shell(&dir, "slow", "echo hello; printf '__STILETTE__/x:/y__STILETTE__'; sleep 30"));
+        let t = Instant::now();
+        assert_eq!(login_shell_path().as_deref(), Some("/x:/y"));
+        assert!(t.elapsed() < Duration::from_secs(3));
+
+        // Never prints: falls back after the timeout instead of hanging.
+        std::env::set_var("SHELL", fake_shell(&dir, "hung", "sleep 30"));
+        let t = Instant::now();
+        assert_eq!(login_shell_path(), None);
+        assert!(t.elapsed() < SHELL_TIMEOUT + Duration::from_secs(2));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

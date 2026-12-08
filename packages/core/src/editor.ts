@@ -122,16 +122,32 @@ export function editorCommand(editor: Editor, root: string, locations: Location[
 }
 
 /**
+ * The cmd.exe command line that runs a .cmd/.bat launcher with `parts` (launcher first).
+ * Inside double quotes cmd.exe still expands %VAR%, and a `"` in an argument ends the quoting,
+ * after which & | < > run commands. Arguments include file names from the reviewed branch, so
+ * any part containing those (or a control character) is refused instead of escaped.
+ */
+export class UnsafeEditorArgument extends Error {}
+
+export function cmdCommandLine(parts: string[]): string {
+  const bad = parts.find((p) => /["%\x00-\x1f]/.test(p));
+  if (bad !== undefined) throw new UnsafeEditorArgument(`Not opening the editor: cmd.exe cannot be given ${JSON.stringify(bad)} safely`);
+  return `"${parts.map((p) => `"${p}"`).join(' ')}"`;
+}
+
+/**
  * Open the worktree in the editor (reusing its window) and jump to the locations.
  * Returns the editor used, or null when none is available, so callers can print paths instead.
+ * Throws UnsafeEditorArgument when a path cannot be passed to the launcher safely.
  */
 export function openInEditor(root: string, locations: Location[] = [], preferred?: string): Editor | null {
   const editor = findEditor(preferred);
   if (!editor) return null;
   const [bin, ...args] = editorCommand(editor, root, locations);
-  // Windows starts .cmd launchers (VS Code, Cursor) only through cmd.exe; quote every part.
+  // Windows starts .cmd launchers (VS Code, Cursor) only through cmd.exe. /d skips AutoRun,
+  // /v:off keeps ! literal, /s /c runs the quoted line as is.
   const child = WINDOWS && /\.(cmd|bat)$/i.test(bin)
-    ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${[bin, ...args].map((a) => `"${a}"`).join(' ')}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true, windowsHide: true })
+    ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/v:off', '/s', '/c', cmdCommandLine([bin, ...args])], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true, windowsHide: true })
     : spawn(bin, args, { detached: true, stdio: 'ignore' });
   child.on('error', () => {}); // a broken launcher must not crash the CLI
   child.unref();

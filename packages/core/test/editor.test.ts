@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { editorCommand, findEditor } from '../src/index.js';
+import { cmdCommandLine, editorCommand, findEditor, UnsafeEditorArgument } from '../src/index.js';
 
 const saved = { ...process.env };
 afterEach(() => {
@@ -49,5 +49,18 @@ describe('choosing an editor', () => {
 
   it('rejects unknown editors', () => {
     expect(() => findEditor('vim')).toThrow(/Unknown editor/);
+  });
+});
+
+describe('cmd.exe command line for .cmd launchers', () => {
+  it('quotes every part, and the whole line once more for /s /c', () => {
+    expect(cmdCommandLine(['C:\\VS Code\\bin\\code.cmd', '-g', 'C:\\wt\\a & b (1).ts:3']))
+      .toBe('""C:\\VS Code\\bin\\code.cmd" "-g" "C:\\wt\\a & b (1).ts:3""');
+  });
+
+  it('refuses parts that would break out of the quotes or expand variables', () => {
+    for (const evil of ['x" & calc & ".ts', '%COMSPEC%.ts', 'a\nb.ts']) {
+      expect(() => cmdCommandLine(['code.cmd', `C:\\wt\\${evil}`])).toThrow(UnsafeEditorArgument);
+    }
   });
 });

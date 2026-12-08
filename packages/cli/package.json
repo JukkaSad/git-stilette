@@ -1,0 +1,8 @@
+{
+  "name": "@stilette/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "stilette": "./dist/index.js" },
+  "dependencies": { "@stilette/core": "0.1.0" }
+}

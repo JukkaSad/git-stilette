@@ -1,0 +1,10 @@
+{
+  "identifier": "default",
+  "description": "The Git Stilette window",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

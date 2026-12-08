@@ -100,7 +100,10 @@ export class Navigator {
     if (!file) return null;
     const lineCount = file.getLineStarts().length;
     if (line < 1 || line > lineCount) return null;
-    const pos = ts.getPositionOfLineAndCharacter(file, line - 1, Math.max(col - 1, 0));
+    // A column past the line's end (stale position after a step) would trip TypeScript's asserts.
+    const starts = file.getLineStarts();
+    const lineEnd = line < starts.length ? starts[line] - 1 : file.text.length;
+    const pos = Math.min(starts[line - 1] + Math.max(col - 1, 0), Math.max(lineEnd, starts[line - 1]));
     return { ls, abs, pos };
   }
 

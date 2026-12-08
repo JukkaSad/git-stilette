@@ -5,35 +5,101 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
-/// Node binary captured at build time (`npm run tauri` sets STILETTE_NODE), so the app works
-/// when launched from Finder, where nvm's PATH is not available.
-fn node() -> String {
-    std::env::var("STILETTE_NODE")
-        .ok()
-        .or_else(|| option_env!("STILETTE_NODE").map(String::from))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "node".into())
+/// The bundled CLI (`stilette.cjs` in the app's resources), set at startup.
+static RESOURCE_CLI: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+/// The CLI script: $STILETTE_CLI, else the one bundled with the app, else the source tree's
+/// (development builds).
+fn cli() -> PathBuf {
+    if let Ok(p) = std::env::var("STILETTE_CLI") {
+        return p.into();
+    }
+    if let Some(Some(p)) = RESOURCE_CLI.get() {
+        if p.exists() {
+            return p.clone();
+        }
+    }
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/cli/dist/stilette.cjs"))
 }
 
-fn cli() -> String {
-    std::env::var("STILETTE_CLI").unwrap_or_else(|_| {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/cli/dist/index.js").to_string()
+/// PATH as the user's login shell sets it. An app opened from Finder gets a bare PATH, without
+/// Homebrew, nvm or the editors' launchers; the CLI needs node, git and those launchers.
+fn user_path() -> &'static Option<String> {
+    static PATH: OnceLock<Option<String>> = OnceLock::new();
+    PATH.get_or_init(|| {
+        if cfg!(windows) {
+            return None;
+        }
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        // Interactive too, so nvm-style setups in .zshrc/.bashrc count; markers skip any banner.
+        let out = Command::new(shell)
+            .args(["-ilc", "printf '__STILETTE__%s__STILETTE__' \"$PATH\""])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let start = text.find("__STILETTE__")? + "__STILETTE__".len();
+        let end = start + text[start..].find("__STILETTE__")?;
+        Some(text[start..end].to_string())
     })
+}
+
+/// PATH for the CLI: the login shell's, then the app's own.
+fn child_path() -> String {
+    let own = std::env::var("PATH").unwrap_or_default();
+    match user_path() {
+        Some(p) if !p.is_empty() => format!("{p}:{own}"),
+        _ => own,
+    }
+}
+
+/// Node.js: $STILETTE_NODE, the one captured by `npm run app` (development builds only), else
+/// the first `node` on the user's PATH.
+fn node() -> PathBuf {
+    if let Ok(p) = std::env::var("STILETTE_NODE") {
+        if !p.is_empty() {
+            return p.into();
+        }
+    }
+    #[cfg(debug_assertions)]
+    if let Some(p) = option_env!("STILETTE_NODE").filter(|s| !s.is_empty()) {
+        return p.into();
+    }
+    let exe = if cfg!(windows) { "node.exe" } else { "node" };
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    child_path()
+        .split(sep)
+        .filter(|d| !d.is_empty())
+        .map(|d| Path::new(d).join(exe))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| exe.into())
+}
+
+/// `node <cli> --repo <repo> <args…>`, with the user's PATH and, on Windows, no console window.
+fn stilette_command(repo: &str, args: &[String]) -> Command {
+    let mut cmd = Command::new(node());
+    cmd.arg(cli()).arg("--repo").arg(repo).args(args).env("PATH", child_path());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+fn node_missing(e: std::io::Error) -> String {
+    format!("Git Stilette needs Node.js 20 or newer, and could not run it ({}): {e}. Install it from https://nodejs.org", node().display())
 }
 
 /// Run `stilette --repo <repo> <args…>` and return its stdout, or its stderr as the error.
 #[tauri::command]
 async fn stilette(repo: String, args: Vec<String>) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let out = Command::new(node())
-            .arg(cli())
-            .arg("--repo")
-            .arg(&repo)
-            .args(&args)
-            .output()
-            .map_err(|e| format!("could not run node ({}): {e}", node()))?;
+        let out = stilette_command(&repo, &args).output().map_err(node_missing)?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
@@ -54,16 +120,12 @@ struct Server {
 
 impl Server {
     fn start(repo: &str) -> Result<Server, String> {
-        let mut child = Command::new(node())
-            .arg(cli())
-            .arg("--repo")
-            .arg(repo)
-            .arg("serve")
+        let mut child = stilette_command(repo, &["serve".to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|e| format!("could not run node ({}): {e}", node()))?;
+            .map_err(node_missing)?;
         let stdin = child.stdin.take().ok_or("no stdin")?;
         let stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?);
         Ok(Server { child, stdin, stdout })
@@ -118,6 +180,12 @@ async fn code(state: tauri::State<'_, Servers>, repo: String, request: String) -
 fn main() {
     tauri::Builder::default()
         .manage(Servers::default())
+        .setup(|app| {
+            use tauri::Manager;
+            let bundled = app.path().resource_dir().ok().map(|d| d.join("stilette.cjs"));
+            let _ = RESOURCE_CLI.set(bundled);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![stilette, code])
         .build(tauri::generate_context!())
         .expect("error while building Git Stilette")

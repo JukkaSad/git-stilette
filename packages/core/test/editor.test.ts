@@ -11,9 +11,12 @@ afterEach(() => {
   }
 });
 
+/** A launcher's file name: Windows finds commands by extension (code.cmd). */
+const bin = (n: string) => (process.platform === 'win32' ? `${n}.cmd` : n);
+
 function fakeBins(...names: string[]): string {
   const dir = mkdtempSync(join(tmpdir(), 'stilette-bin-'));
-  for (const n of names) { writeFileSync(join(dir, n), '#!/bin/sh\n'); chmodSync(join(dir, n), 0o755); }
+  for (const n of names) { writeFileSync(join(dir, bin(n)), '#!/bin/sh\n'); chmodSync(join(dir, bin(n)), 0o755); }
   return dir;
 }
 
@@ -21,11 +24,11 @@ describe('editor launch commands', () => {
   const loc = [{ file: 'src/a.ts', line: 12 }];
 
   it('opens Zed with the worktree and file:line', () => {
-    expect(editorCommand({ id: 'zed', name: 'Zed', bin: '/z' }, '/wt', loc)).toEqual(['/z', '/wt', '/wt/src/a.ts:12']);
+    expect(editorCommand({ id: 'zed', name: 'Zed', bin: '/z' }, '/wt', loc)).toEqual(['/z', '/wt', `${join('/wt', 'src/a.ts')}:12`]);
   });
 
   it('opens VS Code and Cursor in a reused window with -g', () => {
-    expect(editorCommand({ id: 'code', name: 'VS Code', bin: '/c' }, '/wt', loc)).toEqual(['/c', '-r', '/wt', '-g', '/wt/src/a.ts:12']);
+    expect(editorCommand({ id: 'code', name: 'VS Code', bin: '/c' }, '/wt', loc)).toEqual(['/c', '-r', '/wt', '-g', `${join('/wt', 'src/a.ts')}:12`]);
     expect(editorCommand({ id: 'cursor', name: 'Cursor', bin: '/k' }, '/wt')).toEqual(['/k', '-r', '/wt']);
   });
 });
@@ -38,7 +41,7 @@ describe('choosing an editor', () => {
       process.env.STILETTE_APP_DIRS = dir; // ignore editors installed on this machine
       delete process.env.STILETTE_EDITOR;
       expect(findEditor()?.id).toBe('code'); // Zed missing: first installed wins
-      expect(findEditor('cursor')?.bin).toBe(join(dir, 'cursor'));
+      expect(findEditor('cursor')?.bin).toBe(join(dir, bin('cursor')));
       process.env.STILETTE_EDITOR = 'cursor';
       expect(findEditor()?.id).toBe('cursor');
     } finally { rmSync(dir, { recursive: true, force: true }); }

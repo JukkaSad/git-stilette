@@ -256,6 +256,7 @@ async function serve(root: string): Promise<void> {
       if (!fn) throw new Error(`Unknown method: ${req.method}`);
       process.stdout.write(JSON.stringify({ id, result: (await fn(req.params ?? {})) ?? null }) + '\n');
     } catch (e: any) {
+      if (process.env.STILETTE_DEBUG) console.error(e?.stack ?? e);
       process.stdout.write(JSON.stringify({ id, error: String(e?.message ?? e) }) + '\n');
     }
   }

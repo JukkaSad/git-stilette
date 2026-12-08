@@ -21,6 +21,21 @@ first installed of Zed, VS Code, Cursor (`stilette editors` lists them). It find
 launcher on PATH or inside its app in /Applications or ~/Applications. Without one, it prints the
 paths to open.
 
+## Downloads
+
+Every commit to `main` builds the app for macOS (universal: Apple silicon and Intel, `.dmg`) and
+Windows (`.exe` installer) and runs the tests on both: open the commit's **Build** run under
+Actions and download the artifact. The app needs **Node.js 20+** and **git** on the machine; it
+looks for them on the PATH your login shell sets up, so nvm and Homebrew installs work.
+
+The builds are not signed yet:
+- macOS: after copying the app to Applications, run
+  `xattr -dr com.apple.quarantine "/Applications/Git Stilette.app"` once (otherwise macOS says
+  the app is damaged), then open it.
+- Windows: SmartScreen warns about an unknown publisher; choose More info → Run anyway.
+
+To build locally: `npm run bundle && cd app && npx tauri build`.
+
 ## CLI
 
 ```sh

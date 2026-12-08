@@ -11,10 +11,12 @@
     "build": "tsc -b packages/core packages/cli",
     "test": "vitest run",
     "stilette": "node --import tsx packages/cli/src/index.ts",
-    "app": "npm run build && npm run -w app tauri dev"
+    "app": "npm run bundle && npm run -w app tauri dev",
+    "bundle": "npm run build && esbuild packages/cli/src/index.ts --bundle --platform=node --target=node20 --format=cjs --log-level=warning --outfile=packages/cli/dist/stilette.cjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"

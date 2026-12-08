@@ -21,6 +21,8 @@ interface EditorDef {
   commands: string[];
   /** Launchers inside macOS app bundles, relative to an Applications folder. */
   bundled: string[];
+  /** Launchers of the Windows per-user install, relative to %LOCALAPPDATA%\\Programs. */
+  windows: string[];
   /** Arguments that open `root` (reusing its window) and jump to each location. */
   args(root: string, locs: string[]): string[];
 }
@@ -32,34 +34,47 @@ const EDITORS: EditorDef[] = [
   {
     id: 'zed', name: 'Zed', commands: ['zed', 'zeditor'],
     bundled: ['Zed.app/Contents/MacOS/cli', 'Zed Preview.app/Contents/MacOS/cli'],
+    windows: ['Zed/bin/zed.exe'],
     // Zed reuses the window that already has `root` open.
     args: (root, locs) => [root, ...locs],
   },
   {
     id: 'code', name: 'VS Code', commands: ['code'],
     bundled: ['Visual Studio Code.app/Contents/Resources/app/bin/code'],
+    windows: ['Microsoft VS Code/bin/code.cmd'],
     args: vscodeArgs,
   },
   {
     id: 'cursor', name: 'Cursor', commands: ['cursor'],
     bundled: ['Cursor.app/Contents/Resources/app/bin/cursor'],
+    windows: ['cursor/resources/app/bin/cursor.cmd'],
     args: vscodeArgs,
   },
 ];
 
 export const EDITOR_IDS = EDITORS.map((e) => e.id);
 
+const WINDOWS = process.platform === 'win32';
+/** On Windows a command is found with one of PATHEXT's extensions (code.cmd, zed.exe). */
+const EXTENSIONS = WINDOWS ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean) : [''];
+
 function locate(def: EditorDef): string | null {
   for (const dir of (process.env.PATH || '').split(delimiter)) {
     for (const name of def.commands) {
-      const p = join(dir, name);
-      if (dir && existsSync(p)) return p;
+      for (const ext of EXTENSIONS) {
+        const p = join(dir, name + ext.toLowerCase());
+        if (dir && existsSync(p)) return p;
+      }
     }
   }
-  // App bundles are searched in /Applications and ~/Applications (override with STILETTE_APP_DIRS).
-  const appDirs = process.env.STILETTE_APP_DIRS?.split(delimiter) ?? ['/Applications', join(homedir(), 'Applications')];
+  // Installs outside PATH: app bundles in /Applications and ~/Applications on macOS, the per-user
+  // install in %LOCALAPPDATA%\\Programs on Windows. STILETTE_APP_DIRS replaces those folders.
+  const defaults = WINDOWS
+    ? (process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'Programs')] : [])
+    : ['/Applications', join(homedir(), 'Applications')];
+  const appDirs = process.env.STILETTE_APP_DIRS?.split(delimiter) ?? defaults;
   for (const apps of appDirs) {
-    for (const rel of def.bundled) {
+    for (const rel of WINDOWS ? def.windows : def.bundled) {
       const p = join(apps, rel);
       if (existsSync(p)) return p;
     }
@@ -114,7 +129,10 @@ export function openInEditor(root: string, locations: Location[] = [], preferred
   const editor = findEditor(preferred);
   if (!editor) return null;
   const [bin, ...args] = editorCommand(editor, root, locations);
-  const child = spawn(bin, args, { detached: true, stdio: 'ignore' });
+  // Windows starts .cmd launchers (VS Code, Cursor) only through cmd.exe; quote every part.
+  const child = WINDOWS && /\.(cmd|bat)$/i.test(bin)
+    ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${[bin, ...args].map((a) => `"${a}"`).join(' ')}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true, windowsHide: true })
+    : spawn(bin, args, { detached: true, stdio: 'ignore' });
   child.on('error', () => {}); // a broken launcher must not crash the CLI
   child.unref();
   return editor;

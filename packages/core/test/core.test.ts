@@ -201,6 +201,8 @@ describe('code navigation', () => {
     expect(refs.some((r) => r.file === 'src/cli/export.ts' && r.line === line)).toBe(true);
 
     expect((await nav.hover('src/cli/export.ts', line, col))?.text).toMatch(/toMarkdown/);
+    // A stale position past the end of a line is clamped, not an error.
+    expect(await nav.hover('src/cli/export.ts', line, 999)).not.toBeUndefined();
     expect((await nav.file('src/cli/export.ts')).text).toBe(src.join('\n'));
     await expect(nav.file('../outside.ts')).rejects.toThrow(/Not a file in the review worktree/);
     await expect(nav.file('.git/config')).rejects.toThrow(/Not a file in the review worktree/);

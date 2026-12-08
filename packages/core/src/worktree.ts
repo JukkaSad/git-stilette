@@ -9,6 +9,7 @@ import { git, GitError } from './git.js';
 export function stiletteHome(): string {
   if (process.env.STILETTE_HOME) return process.env.STILETTE_HOME;
   if (platform() === 'darwin') return join(homedir(), 'Library', 'Application Support', 'GitStilette');
+  if (platform() === 'win32') return join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'GitStilette');
   return join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'git-stilette');
 }
 
@@ -104,7 +105,8 @@ async function linkNodeModules(repo: string, wt: string): Promise<void> {
     const dst = join(wt, rel, 'node_modules');
     if (!existsSync(src) || !existsSync(join(wt, rel))) continue;
     try { await lstat(dst); continue; } catch { /* missing: link it */ }
-    await symlink(src, dst, 'dir').catch(() => {});
+    // A junction on Windows: directory symlinks there need admin rights or developer mode.
+    await symlink(src, dst, platform() === 'win32' ? 'junction' : 'dir').catch(() => {});
   }
 }
 
